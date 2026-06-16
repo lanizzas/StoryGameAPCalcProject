@@ -1,0 +1,1906 @@
+import java.util.*;
+
+/**
+ * ============================================================================
+ *  THE MOLE  -  An ASCII choose-your-adventure (single-file Java edition)
+ * ============================================================================
+ *  Compile :  javac TheMoleGame.java
+ *  Run     :  java TheMoleGame
+ *
+ *  Inspired by the reality competition "The Mole".
+ *  You may play as a CONTESTANT (build the pot, unmask the Mole) or as the
+ *  MOLE (sabotage in secret, stay hidden). Challenges, clues, quizzes,
+ *  executions, exemptions, twists, a finale, and a spectate/simulate mode for
+ *  early eliminations are all included.
+ *
+ *  Everything is contained in this one file. Just copy it into a workspace
+ *  (a file literally named TheMoleGame.java) and run it.
+ * ============================================================================
+ */
+public class TheMoleOfficial {
+
+    /* =========================== I/O + UTILITIES =========================== */
+    static final Scanner SC = new Scanner(System.in);
+    static final Random RNG = new Random();
+
+    static void p(String s) { System.out.println(s); }
+    static void p() { System.out.println(); }
+
+    static String rep(String unit, int n) {
+        StringBuilder b = new StringBuilder();
+        for (int i = 0; i < n; i++) b.append(unit);
+        return b.toString();
+    }
+
+    static String readLine() {
+        if (!SC.hasNextLine()) return "";   // graceful on end-of-input
+        return SC.nextLine().trim();
+    }
+
+    static void pause() {
+        System.out.print("   [ Press ENTER to continue ] ");
+        readLine();
+        p();
+    }
+
+    /** Present a numbered menu and return the chosen index (0-based). */
+    static int choose(String prompt, List<String> options) {
+        while (true) {
+            p();
+            if (prompt != null && !prompt.isEmpty()) p("  " + prompt);
+            for (int i = 0; i < options.size(); i++) p("    " + (i + 1) + ") " + options.get(i));
+            System.out.print("  > ");
+            String in = readLine();
+            if (in.isEmpty() && !SC.hasNextLine()) return 0; // default if stream ended
+            try {
+                int v = Integer.parseInt(in.trim());
+                if (v >= 1 && v <= options.size()) return v - 1;
+            } catch (NumberFormatException ignored) { }
+            p("  (Please type a number from 1 to " + options.size() + ".)");
+        }
+    }
+
+    static int choose(String prompt, String... options) {
+        return choose(prompt, Arrays.asList(options));
+    }
+
+    static double clamp(double v, double lo, double hi) {
+        return Math.max(lo, Math.min(hi, v));
+    }
+
+    static String money(int v) { return "$" + String.format("%,d", v); }
+
+    /* =============================== COLOR ================================= */
+    // Opt-in ANSI color. Defaults OFF so the game looks clean in ANY terminal;
+    // turned on at startup it makes the art pop on modern terminals.
+    static boolean useColor = false;
+    static final String C_RESET = "\u001B[0m";
+    static final String C_RED  = "\u001B[31m", C_GRN = "\u001B[32m", C_YEL = "\u001B[33m";
+    static final String C_BLU  = "\u001B[34m", C_MAG = "\u001B[35m", C_CYN = "\u001B[36m";
+    static final String C_GRY  = "\u001B[90m";
+    static final String C_BRED = "\u001B[91m", C_BGRN = "\u001B[92m", C_BYEL = "\u001B[93m";
+    static final String C_BMAG = "\u001B[95m", C_BCYN = "\u001B[96m", C_BWHT = "\u001B[97m";
+
+    /** Wrap text in a color, but only if color is enabled. */
+    static String col(String code, String s) { return useColor ? code + s + C_RESET : s; }
+
+    void maybeEnableColor() {
+        System.out.print("  Show art in color? Recommended for modern terminals. [y/N]: ");
+        String in = readLine();
+        useColor = in.equalsIgnoreCase("y") || in.equalsIgnoreCase("yes");
+    }
+
+    /* ================================ ART ================================== */
+    static final String BAR = "  " + rep("=", 60);
+
+    // ----- Framing system: guarantees perfectly aligned boxes even with art -----
+    static final int ARTW = 58;                                  // inner width
+    static void boxTop()    { p("  ." + rep("-", ARTW) + "."); }
+    static void boxBot()    { p("  '" + rep("-", ARTW) + "'"); }
+    static void boxRule()   { p("  +" + rep("-", ARTW) + "+"); }
+    static void boxBlank()  { p("  |" + rep(" ", ARTW) + "|"); }
+    /** A left-positioned line (caller supplies leading spaces); padded + framed. */
+    static void boxLine(String content)            { p("  |" + leftpad(content, ARTW) + "|"); }
+    static void boxLine(String content, String code){ p("  |" + col(code, leftpad(content, ARTW)) + "|"); }
+    /** A centered line; color applied AFTER centering so alignment is exact. */
+    static void boxCenter(String s)                { boxLine(center(s, ARTW)); }
+    static void boxCenter(String s, String code)   { boxLine(center(s, ARTW), code); }
+
+    // ------------------------------- TITLE --------------------------------
+    static void title() {
+        p();
+        boxTop();
+        boxBlank();
+        boxCenter("T  H  E     M  O  L  E", C_BCYN);
+        boxCenter("~  one of you is lying  ~", C_GRY);
+        boxBlank();
+        boxCenter("\\        |        /", C_BYEL);
+        boxCenter("'.     \\   |   /     .'", C_BYEL);
+        boxCenter("----(  (   O     O   )  )----", C_BRED);
+        boxCenter("'.     \\  ___  /     .'", C_GRY);
+        boxCenter("\\ ( '' ) /", C_GRY);
+        boxCenter("___  \\ \\__/ /  ___", C_GRY);
+        boxCenter("/   '. \\    / .'   \\", C_GRY);
+        boxCenter("( mm   ) \\__/ (   mm )", C_GRY);
+        boxCenter("\\___ /  |  |  \\ ___/", C_GRY);
+        boxCenter("'--'  '--'", C_GRY);
+        boxBlank();
+        boxCenter("t r u s t   n o   o n e", C_BWHT);
+        boxBlank();
+        boxBot();
+        p();
+    }
+
+    // -------------------------------- POT ---------------------------------
+    static void potArt(int pot) {
+        String v = money(pot);
+        p();
+        boxTop();
+        boxBlank();
+        boxCenter("T H E   P O T", C_BYEL);
+        boxCenter(". - . - . - . - . - . - . - .", C_YEL);
+        boxCenter("(  $   c   $$   o   $   c  $  )", C_BYEL);
+        boxCenter("'-.._____________________..-'", C_YEL);
+        boxCenter(".---------------------------.", C_GRY);
+        boxCenter("|=|                       |=|", C_GRY);
+        boxCenter("|=|  " + center(v, 19) + "  |=|", C_BGRN);
+        boxCenter("|=|_______________________|=|", C_GRY);
+        boxCenter("'==========================='", C_GRY);
+        boxBlank();
+        boxBot();
+        p();
+    }
+
+    // ------------------------------ EXECUTED ------------------------------
+    static void executedArt(String name) {
+        p();
+        boxTop();
+        boxBlank();
+        boxCenter("E  X  E  C  U  T  E  D", C_BRED);
+        boxBlank();
+        boxCenter(".------------------------------.", C_GRY);
+        boxCenter("|                              |", C_GRY);
+        boxCenter("|       the screen goes        |", C_GRY);
+        boxCenter("|         B  L  A  C  K        |", C_BRED);
+        boxCenter("|                              |", C_GRY);
+        boxCenter("'-----------.________.--------'", C_GRY);
+        boxCenter("===[______________________]===", C_GRY);
+        boxBlank();
+        String tag = name + " is sent home.";
+        boxCenter(tag, C_BWHT);
+        boxCenter("The Mole survives the night.", C_GRY);
+        boxBlank();
+        boxBot();
+        p();
+    }
+
+    // ------------------------------- WINNER -------------------------------
+    static void winnerArt(String line) {
+        p();
+        boxTop();
+        boxBlank();
+        boxCenter(".  *  .   .  *  .   .  *  .   .  *  .", C_BYEL);
+        boxCenter("___________", C_BYEL);
+        boxCenter("'._==_==_=_.'", C_BYEL);
+        boxCenter(".-\\:      /-.", C_BYEL);
+        boxCenter("__| ( |:.     |) | __", C_BYEL);
+        boxCenter("/ .'\\_'-|:.    |-'_/'. \\", C_BYEL);
+        boxCenter("\\_/    '-.:..-'    \\_/", C_BYEL);
+        boxCenter("___|:.|___", C_GRY);
+        boxCenter("{__________}", C_GRY);
+        boxBlank();
+        boxCenter("W  I  N  N  E  R", C_BGRN);
+        boxCenter(line, C_BWHT);
+        boxBlank();
+        boxBot();
+        p();
+    }
+
+    // --------------------------- MISSION SLATE ----------------------------
+    static void missionSlate(int round, int total) {
+        p();
+        String topStripe = "/\\" + rep("/\\", 23);
+        String botStripe = "\\/" + rep("\\/", 23);
+        p("  " + col(C_BWHT, "  " + topStripe));
+        p("  " + col(C_GRY,  "  " + botStripe));
+        p("  " + col(C_GRY,  " ." + rep("-", 48) + "."));
+        String l1 = " | " + col(C_BRED, "(o) REC") + col(C_GRY, "    M I S S I O N   " + round + "  /  " + total);
+        p("  " + col(C_GRY, padVis(l1, 51) + "|"));
+        String l2 = " |     " + "lights... cameras... sabotage.";
+        p("  " + col(C_GRY, leftRaw(l2, 51) + "|"));
+        p("  " + col(C_GRY,  " '" + rep("-", 48) + "'"));
+        p();
+    }
+
+    // ------------------------------- TWIST --------------------------------
+    static void twistArt() {
+        p();
+        boxTop();
+        boxCenter(".--.      .-.       .--.", C_GRY);
+        boxCenter(".-(    ).--(   ).---(    ).-.", C_GRY);
+        boxCenter("(___.__)___(_____)___(__.___)", C_GRY);
+        boxCenter("\\         /", C_BYEL);
+        boxCenter("\\  /\\  /", C_BYEL);
+        boxCenter("\\/  \\/        A   T W I S T", C_BYEL);
+        boxCenter("/\\  /\\", C_BYEL);
+        boxCenter("/  \\/  \\", C_BYEL);
+        boxCenter("'    ''    '", C_BYEL);
+        boxBot();
+        p();
+    }
+
+    // -------------------------------- QUIZ --------------------------------
+    static void quizArt() {
+        p();
+        boxTop();
+        boxCenter("|", C_GRY);
+        boxCenter(".---.", C_GRY);
+        boxCenter("/_____\\", C_BYEL);
+        boxCenter("|/ . . \\|", C_BYEL);
+        boxCenter("'._____.'", C_BYEL);
+        boxCenter(". ' | ' .", C_BYEL);
+        boxCenter("?    .  '  |  '  .    ?", C_BCYN);
+        boxCenter("'   T H E   Q U I Z   '", C_BWHT);
+        boxCenter("?      who is the Mole?      ?", C_BCYN);
+        boxCenter("lowest score is executed", C_GRY);
+        boxBot();
+        p();
+    }
+
+    // ------------------------- DOWNTIME / NIGHT ---------------------------
+    static void nightArt() {
+        p();
+        boxTop();
+        boxCenter("D O W N T I M E", C_BMAG);
+        boxCenter(". * .   the camp settles into the dark   . * .", C_GRY);
+        boxBlank();
+        boxCenter(")", C_BYEL);
+        boxCenter("( (", C_BYEL);
+        boxCenter(") )", C_BRED);
+        boxCenter("( ( (", C_BYEL);
+        boxCenter(".-') ) )('-.", C_BRED);
+        boxCenter("/   ( ( (   \\", C_BRED);
+        boxCenter("'-._______.-'", C_YEL);
+        boxCenter("__/___________\\__", C_GRY);
+        boxCenter("[==== embers ====]", C_GRY);
+        boxBlank();
+        boxCenter("whispers travel further than the truth.", C_BWHT);
+        boxBot();
+        p();
+    }
+
+    // ------------------------------- FINALE -------------------------------
+    static void finaleArt() {
+        p();
+        boxTop();
+        boxCenter("\\    \\    |    /    /", C_BYEL);
+        boxCenter("\\    \\   |   /    /", C_BYEL);
+        boxCenter("\\    \\  |  /    /", C_BYEL);
+        boxCenter("the spotlights converge", C_GRY);
+        boxBlank();
+        boxCenter("T H E   F I N A L E", C_BCYN);
+        boxBlank();
+        boxCenter(".----------------------.", C_BWHT);
+        boxCenter("| \\__________________/ |", C_BWHT);
+        boxCenter("|   one name remains   |", C_BWHT);
+        boxCenter("|  sealed in the dark  |", C_GRY);
+        boxCenter("'----------------------'", C_BWHT);
+        boxBot();
+        p();
+    }
+
+    /* ----------------------------- text utils ----------------------------- */
+    static String center(String s, int width) {
+        if (s.length() >= width) return s.substring(0, width);
+        int total = width - s.length();
+        int left = total / 2, right = total - left;
+        return rep(" ", left) + s + rep(" ", right);
+    }
+
+    static String leftpad(String s, int width) {
+        if (s.length() >= width) return s.substring(0, width);
+        return s + rep(" ", width - s.length());
+    }
+
+    /** Pad a string that already CONTAINS color codes to a visible width.
+     *  We can't use length() (codes are invisible), so strip them for measuring. */
+    static String padVis(String s, int visWidth) {
+        int vis = visibleLen(s);
+        if (vis >= visWidth) return s;
+        return s + rep(" ", visWidth - vis);
+    }
+    static String leftRaw(String s, int visWidth) { return padVis(s, visWidth); }
+    static int visibleLen(String s) {
+        return s.replaceAll("\u001B\\[[0-9;]*m", "").length();
+    }
+
+    /* ============================== PLAYER ================================= */
+    static class Player {
+        String name;
+        String quirk;
+        double competence;   // 0..1 skill at challenges & reading the game
+        boolean isMole = false;
+        boolean eliminated = false;
+        boolean exempt = false;     // immune from the next execution
+        int suspicion = 0;          // 0..100 how strongly the group eyes them
+        int frameLevel = 0;         // raised when the Mole frames them -> easier execution target
+        int moleRapport = 0;        // raised when the Mole befriends them -> they stop watching the Mole
+        boolean isHuman = false;
+
+        Player(String name, String quirk, double competence) {
+            this.name = name; this.quirk = quirk; this.competence = competence;
+        }
+    }
+
+    /* ========================= ROUND FACT RECORD =========================== */
+    static class RoundFacts {
+        boolean moleActive;     // did the Mole take an active role this round?
+        String moleGroup;       // which sub-group / path the Mole was in
+        String moleGroupAlt;    // a real, plausible alternative group label (decoy)
+        boolean moleSabotaged;  // did the Mole actually sabotage?
+        boolean molePursuedEdge;// did the Mole chase an exemption/advantage?
+        String roleDesc;        // short description of what the Mole did
+    }
+
+    /* ============================ GAME STATE =============================== */
+    List<Player> players = new ArrayList<>();
+    Player mole;
+    Player human;
+    boolean humanIsMole;
+
+    int pot = 0;
+    int round = 0;
+    int totalRounds;
+
+    int sabotageScore = 0;          // money the Mole kept OUT of the pot
+    List<String> clueLog = new ArrayList<>();   // everything the contestant has noticed
+    List<String> moleTrail = new ArrayList<>(); // the strongest true clues (for the reveal)
+    int autoSabotageCount = 0; // advances the distinct-phrase pool across simulated missions
+    Map<String, Integer> notebook = new HashMap<>(); // contestant's suspicion tally
+
+    boolean humanEliminated = false;
+    int humanEliminatedRound = -1;
+
+    /* ============================== ENTRY ================================== */
+    public static void main(String[] args) {
+        new TheMoleGame().run();
+    }
+
+    void run() {
+        maybeEnableColor();
+        title();
+        p("  Somewhere remote, a group of strangers were gathered. They were told:");
+        p("  complete missions, and every dollar you earn drops into a shared POT.");
+        p("  One of you, however, is a saboteur planted by production -- the MOLE --");
+        p("  paid to make sure that money never arrives.");
+        p();
+        p("  After every mission you take a QUIZ about the Mole's identity.");
+        p("  Whoever knows the LEAST is EXECUTED and sent home.");
+        p("  Survive to the end, name the Mole, and the pot is yours.");
+        pause();
+
+        setup();
+        intermissionRoster();
+
+        for (round = 1; round <= totalRounds; round++) {
+            if (humanEliminated) break;
+            playRound();
+            if (humanEliminated) break;
+        }
+
+        if (!humanEliminated) {
+            finale(false);
+        }
+        // (If the human was eliminated early, spectate/simulate already ran inside execution.)
+        p();
+        p(BAR);
+        p("  Thanks for playing THE MOLE. Run the program again to play the other side.");
+        p(BAR);
+    }
+
+    /* ============================== SETUP ================================== */
+    void setup() {
+        p(BAR);
+        p("  ROLE SELECT");
+        p(BAR);
+        p("  CONTESTANT : build the pot, study everyone, ace the quizzes, and");
+        p("               unmask the Mole at the finale to win the money.");
+        p("  THE MOLE   : you CANNOT be executed. Quietly bleed the pot dry while");
+        p("               keeping your SUSPICION low so nobody fingers you at the end.");
+        int role = choose("Which will you be?", "Contestant (hunt the Mole)", "The Mole (deceive everyone)");
+        humanIsMole = (role == 1);
+
+        System.out.print("\n  Enter your name (or press ENTER for \"You\"): ");
+        String nm = readLine();
+        if (nm.isEmpty()) nm = "You";
+
+        int diff = choose("Choose the field size:",
+                "Standard  - 6 players, 3 missions before the finale",
+                "Extended  - 7 players, 4 missions before the finale",
+                "Classic   - 8 players, 5 missions before the finale");
+        int count = new int[]{6, 7, 8}[diff];
+        totalRounds = count - 3; // executions until the final 3 remain
+
+        // Build the AI pool.
+        List<Player> pool = new ArrayList<>(Arrays.asList(
+                new Player("Marcus", "always volunteers to go first", 0.0),
+                new Player("Priya",  "asks a suspicious number of questions", 0.0),
+                new Player("Diego",  "stays quiet and just watches everyone", 0.0),
+                new Player("Nina",   "cracks jokes whenever pressure builds", 0.0),
+                new Player("Tariq",  "double-checks every instruction", 0.0),
+                new Player("Sofia",  "loves taking charge of the group", 0.0),
+                new Player("Leon",   "always ends up near the equipment", 0.0),
+                new Player("Mei",    "is forever scribbling in a notebook", 0.0),
+                new Player("Owen",   "argues about strategy nonstop", 0.0),
+                new Player("Zara",   "begs for the riskiest jobs", 0.0)
+        ));
+        Collections.shuffle(pool, RNG);
+        for (Player pl : pool) pl.competence = 0.45 + RNG.nextDouble() * 0.40;
+
+        human = new Player(nm, "that's you", 0.7);
+        human.isHuman = true;
+        players.add(human);
+        for (int i = 0; i < count - 1; i++) players.add(pool.get(i));
+        Collections.shuffle(players, RNG);
+
+        // Assign the Mole.
+        if (humanIsMole) {
+            human.isMole = true;
+            mole = human;
+        } else {
+            List<Player> others = new ArrayList<>();
+            for (Player pl : players) if (!pl.isHuman) others.add(pl);
+            mole = others.get(RNG.nextInt(others.size()));
+            mole.isMole = true;
+        }
+        for (Player pl : players) notebook.put(pl.name, 0);
+
+        p();
+        p(BAR);
+        if (humanIsMole) {
+            p("  You receive a folded note under your door.");
+            p("  It reads: \"" + nm + ", YOU are the Mole. Sabotage everything. Trust no one.");
+            p("   Keep your suspicion low. The pot must stay empty. Burn this note.\"");
+        } else {
+            p("  Production gives each of you the same warning: one player here is");
+            p("  the Mole. It is not you. Everyone else is a suspect. Good luck.");
+        }
+        p(BAR);
+        pause();
+    }
+
+    void intermissionRoster() {
+        p(BAR);
+        p("  THE FIELD  (" + players.size() + " players, pot starts at " + money(pot) + ")");
+        p(BAR);
+        for (Player pl : players) {
+            String tag = pl.isHuman ? "  <-- YOU" : "";
+            if (pl.isHuman && humanIsMole) tag = "  <-- YOU (the Mole)";
+            p("   - " + leftpad(pl.name, 8) + " : " + pl.quirk + tag);
+        }
+        p();
+        p("  Missions until the finale: " + totalRounds + ".  Finale is the final 3.");
+        pause();
+    }
+
+    List<Player> alive() {
+        List<Player> a = new ArrayList<>();
+        for (Player pl : players) if (!pl.eliminated) a.add(pl);
+        return a;
+    }
+
+    /* ============================= ONE ROUND =============================== */
+    void playRound() {
+        p();
+        missionSlate(round, totalRounds);
+        p(BAR);
+        p("  MISSION " + round + " OF " + totalRounds + "        Pot so far: " + money(pot)
+                + "        Players left: " + alive().size());
+        if (humanIsMole) p("  Your suspicion meter: " + meter(mole.suspicion));
+        p(BAR);
+
+        maybeTwistBefore();
+
+        RoundFacts f = runChallenge();
+        potArt(pot);
+        pause();
+
+        if (humanIsMole) {
+            socialPhase(f);
+            moleStrategize();
+            executionMoleMode(f);
+        } else {
+            dropClues(f);
+            socialPhase(f);
+            int humanScore = humanQuiz(f);
+            executionContestantMode(f, humanScore);
+        }
+    }
+
+    String meter(int v) {
+        int filled = (int) Math.round(v / 10.0);
+        return "[" + rep("#", filled) + rep("-", 10 - filled) + "] " + v + "/100";
+    }
+
+    /* ============================== TWISTS ================================= */
+    void maybeTwistBefore() {
+        if (round == 1) return;          // ease players in
+        if (RNG.nextDouble() > 0.45) return;
+        int t = RNG.nextInt(3);
+        twistArt();
+        if (t == 0) {
+            p("  PRODUCTION ANNOUNCEMENT: today's mission pays DOUBLE into the pot...");
+            p("  ...which also means the Mole can bleed it twice as fast.");
+            pendingMultiplier = 2.0;
+        } else if (t == 1) {
+            // A double execution removes an EXTRA contestant. Because the field is
+            // designed to march down by exactly one per mission to land on the final
+            // three, a double anywhere would otherwise leave a 2-person finale. So:
+            //   - on the last mission there's no future execution to borrow -> reroute;
+            //   - otherwise it "borrows" the next mission's execution (via the skip-debt counter)
+            //     so the season still arrives at the standard final three.
+            if (round >= totalRounds || alive().size() <= 4) {
+                p("  PRODUCTION ANNOUNCEMENT: today's mission pays DOUBLE into the pot...");
+                p("  ...which also means the Mole can bleed it twice as fast.");
+                pendingMultiplier = 2.0;
+            } else {
+                p("  DOUBLE EXECUTION: after tonight's quiz, the TWO weakest reads on the");
+                p("  Mole both go home -- so to keep the finale at three, the NEXT mission");
+                p("  will carry no execution. The pressure just doubled.");
+                pendingDoubleExecution = true;
+                skipsOwed++;
+            }
+        } else {
+            p("  A LEAKED RUMOR clears the Mole's name for a night, and the group's");
+            p("  suspicion cools a little. (Production loves a curveball.)");
+            mole.suspicion = (int) clamp(mole.suspicion - 12, 0, 100);
+        }
+        pause();
+    }
+
+    double pendingMultiplier = 1.0;
+    boolean pendingDoubleExecution = false;
+    int skipsOwed = 0;                   // executions a double-exec twist still owes back (skipped on LATER rounds)
+
+    /** True (and resets the flag) if this round's execution was pre-paid by a prior
+     *  double execution, in which case no one is sent home tonight. */
+    boolean consumeExecutionSkip() {
+        if (skipsOwed > 0 && !pendingDoubleExecution) { skipsOwed--; return true; }
+        return false;
+    }
+
+    /* ============================ CHALLENGES =============================== */
+    // A pool of challenge runners; each returns the facts about the Mole's day.
+    interface Challenge { RoundFacts run(); }
+
+    List<Challenge> challengeDeck;
+    int deckPtr = 0;
+
+    RoundFacts runChallenge() {
+        if (challengeDeck == null) {
+            challengeDeck = new ArrayList<>(Arrays.asList(
+                    this::chTower, this::chVault, this::chTrivia,
+                    this::chBlindTrek, this::chAuction, this::chBomb,
+                    this::chMaze, this::chCipher, this::chWire,
+                    this::chMemory, this::chRelay, this::chStakeout));
+            Collections.shuffle(challengeDeck, RNG);
+        }
+        Challenge c = challengeDeck.get(deckPtr % challengeDeck.size());
+        deckPtr++;
+        return c.run();
+    }
+
+    /** Common helper: compute base stake for a mission, applying any twist multiplier. */
+    int stake(int base) {
+        int s = (int) Math.round(base * pendingMultiplier);
+        pendingMultiplier = 1.0;
+        return s;
+    }
+
+    /** Bank money into the pot. */
+    void bank(int amt) { if (amt > 0) pot += amt; }
+
+    /** The AI Mole decides whether to sabotage this mission (used when the human
+     *  is a contestant or while spectating). This is NO LONGER a flat coin flip:
+     *  the Mole weighs greed against the heat on them. */
+    boolean aiMoleSabotages() {
+        // 1) Suspicion is the brake. The hotter the meter, the more the Mole pulls
+        //    back to avoid being the obvious name at the finale. The squared term
+        //    means a calm Mole stays bold, but suspicion bites hard once it climbs.
+        double susp = mole.suspicion / 100.0;            // 0..1
+        double caution = susp * susp;                    // ramps up sharply when hot
+        double rate = 0.80 - 0.62 * caution;             // ~0.80 when cool -> ~0.18 when boiling
+
+        // 2) Endgame greed. With fewer missions left there's less pot still to bleed,
+        //    so a Mole who is NOT already cooked presses the advantage late.
+        double urgency = (totalRounds > 0) ? clamp(round / (double) totalRounds, 0, 1.2) : 0;
+        rate += urgency * 0.12 * (1 - susp);
+
+        // 3) Competence calibration. A sharp Mole reads the room: bolder while safe,
+        //    more disciplined once suspicion is real. A weak Mole just blunders along.
+        rate += (mole.competence - 0.55) * 0.18 * (susp < 0.5 ? 1 : -1);
+
+        return RNG.nextDouble() < clamp(rate, 0.05, 0.92);
+    }
+
+    /** Assign each alive player to one of the named groups; record the Mole's. */
+    Map<Player, String> assignGroups(RoundFacts f, String... groups) {
+        Map<Player, String> g = new HashMap<>();
+        List<Player> a = alive();
+        for (int i = 0; i < a.size(); i++) g.put(a.get(i), groups[i % groups.length]);
+        f.moleGroup = g.get(mole);
+        for (String gr : groups) if (!gr.equals(f.moleGroup)) { f.moleGroupAlt = gr; break; }
+        return g;
+    }
+
+    /** Apply a successful Mole sabotage: withhold money + raise suspicion a bit. */
+    void moleSabotage(RoundFacts f, int withheld, int suspicionGain, String desc) {
+        f.moleSabotaged = true;
+        f.roleDesc = desc;
+        sabotageScore += withheld;
+        mole.suspicion = (int) clamp(mole.suspicion + suspicionGain, 0, 100);
+        // NOTE: the per-mission trail line is added by the owning path (dropClues for
+        // interactive rounds, revealObservation for watched rounds, autoRound for
+        // simulated rounds) so the same mission never contributes a duplicate line.
+    }
+
+    /** Distinct, flavourful sabotage descriptions for simulated rounds (avoids repetition). */
+    static final String[] AUTO_SABOTAGE = {
+        "skimmed a little off every transfer and smiled through it",
+        "let the clock die while pretending to double-check the work",
+        "sent a teammate to the wrong station at the worst moment",
+        "miscounted the haul so the pot quietly came up light",
+        "volunteered for the one job nobody else could verify",
+        "called a halt 'for safety' right as the money was flowing"
+    };
+
+    // ---- Challenge 1: THE TOWER ----
+    RoundFacts chTower() {
+        RoundFacts f = new RoundFacts();
+        int s = stake(40000);
+        p("  CHALLENGE: THE TOWER");
+        p("     |==|   A rusted scaffold climbs into the fog. Each player who");
+        p("    /|  |\\  reaches the top and rings the bell banks " + money(s / 4) + " of the");
+        p("   //|  |\\\\ " + money(s) + " on offer -- but the safety clips must be set perfectly.");
+        assignGroups(f, "the first rope team", "the second rope team");
+        p();
+
+        if (humanIsMole) {
+            int c = choose("You are clipped in near the top. What do you do?",
+                    "Freeze up dramatically and waste everyone's time (big sabotage)",
+                    "Quietly misclip a teammate's harness so they have to redo it (subtle)",
+                    "Climb cleanly to look like a hero (no sabotage, look innocent)");
+            if (c == 0) { f.moleActive = true; moleSabotage(f, (int)(s*0.55), 12, "froze on the tower and stalled the whole climb"); bank((int)(s*0.45)); p("  You cling to the rail, 'paralyzed'. The clock bleeds out. " + money((int)(s*0.45)) + " banked."); }
+            else if (c == 1) { f.moleActive = true; moleSabotage(f, (int)(s*0.30), 6, "fumbled a teammate's safety clip"); bank((int)(s*0.70)); p("  A quiet fumble. They re-clip, grumbling, never suspecting you. " + money((int)(s*0.70)) + " banked."); }
+            else { f.moleActive = false; mole.suspicion = (int) clamp(mole.suspicion - 6, 0, 100); bank(s); p("  You ring the bell first. People applaud. Suspicion off you. Full " + money(s) + " banked."); }
+        } else {
+            int c = choose("You're roped in. How do you climb?",
+                    "Cautious and steady (reliable, modest pace)",
+                    "Fast and bold (risk a slip for a big bank)",
+                    "Hang back and watch who fumbles their clips");
+            int earned;
+            boolean watch = false;
+            if (c == 0) earned = (int)(s * 0.85);
+            else if (c == 1) earned = RNG.nextDouble() < 0.6 ? s : (int)(s * 0.4);
+            else { earned = (int)(s * 0.6); watch = true; }
+            boolean sab = aiMoleSabotages();
+            f.moleActive = RNG.nextBoolean();
+            if (sab) { earned = (int)(earned * 0.5); moleSabotage(f, (int)(s*0.4), 10, "spent far too long 'frozen' on the tower"); }
+            bank(earned);
+            p("  Bells ring through the fog. The team banks " + money(earned) + ".");
+            if (watch) {
+                p("  Watching closely, you caught something near the top of the climb...");
+                revealObservation(f);
+            }
+        }
+        f.molePursuedEdge = false;
+        return f;
+    }
+
+    // ---- Challenge 2: THE VAULT HEIST ----
+    RoundFacts chVault() {
+        RoundFacts f = new RoundFacts();
+        int s = stake(50000);
+        p("  CHALLENGE: THE VAULT HEIST");
+        p("    [#####]  Stacks of cash sit behind a timed vault. One player calls");
+        p("    [ $$$ ]  the combination over radio while the rest race to grab it.");
+        p("    [#####]  Wrong codes lock you out. Up to " + money(s) + " is in play.");
+        assignGroups(f, "the radio room", "the vault floor");
+        p();
+
+        if (humanIsMole) {
+            int c = choose("You volunteer to read the combination over the radio. Then...",
+                    "Read two digits wrong and blame the static (big sabotage)",
+                    "Read it slightly slow so the timer eats the grab (subtle)",
+                    "Read it perfectly to bank trust for later (no sabotage)");
+            if (c == 0) { f.moleActive = true; moleSabotage(f, (int)(s*0.6), 14, "called out the wrong vault code 'because of static'"); bank((int)(s*0.4)); p("  The lock buzzes red, twice. \"Bad signal!\" you shout. " + money((int)(s*0.4)) + " banked."); }
+            else if (c == 1) { f.moleActive = true; moleSabotage(f, (int)(s*0.30), 6, "read the code just slowly enough to bleed the timer"); bank((int)(s*0.70)); p("  Just slow enough. The buzzer ends a beat early. Nobody blames you. " + money((int)(s*0.70)) + " banked."); }
+            else { f.moleActive = false; mole.suspicion = (int)clamp(mole.suspicion-7,0,100); bank(s); p("  Crisp, fast, flawless. The team trusts you completely now. " + money(s) + " banked."); }
+        } else {
+            int c = choose("On the vault floor, your move:",
+                    "Trust the radio caller and grab fast",
+                    "Demand they repeat every code (slow but safe)",
+                    "Volunteer to be the radio caller yourself");
+            int earned;
+            boolean caller = (c == 2);
+            boolean sab = aiMoleSabotages();
+            f.moleActive = !caller ? RNG.nextBoolean() : RNG.nextBoolean();
+            if (caller) {
+                p("  You take the radio. The grabbers trust your voice.");
+                earned = (int)(s * 0.9);
+                if (sab) { p("  But someone on the floor kept 'mishearing' you and stalling."); earned=(int)(earned*0.6); moleSabotage(f,(int)(s*0.35),9,"kept 'mishearing' the codes on the vault floor"); }
+            } else {
+                earned = (c == 1) ? (int)(s*0.8) : (int)(s*0.95);
+                if (sab) { earned=(int)(earned*0.45); moleSabotage(f,(int)(s*0.5),11,"called out a wrong code and blamed the static"); }
+            }
+            bank(earned);
+            p("  The vault clangs shut. Banked: " + money(earned) + ".");
+            if (c == 1) { p("  Insisting on repeats, you noticed who got flustered..."); revealObservation(f); }
+        }
+        f.molePursuedEdge = false;
+        return f;
+    }
+
+    // ---- Challenge 3: THE TRIVIA GAUNTLET ----
+    RoundFacts chTrivia() {
+        RoundFacts f = new RoundFacts();
+        int s = stake(30000);
+        p("  CHALLENGE: THE TRIVIA GAUNTLET");
+        p("    ? ? ?   Answer as a team. Every correct answer banks " + money(s/3) + ".");
+        p("   (Q)(Q)(Q)  But one wrong shout can override a right one. " + money(s) + " in play.");
+        assignGroups(f, "the buzzer seat", "the back bench");
+        p();
+
+        if (humanIsMole) {
+            int c = choose("You hold a buzzer. When the team agrees on a right answer...",
+                    "Blurt a confident WRONG answer first (big sabotage)",
+                    "Hesitate so the clock runs out on easy ones (subtle)",
+                    "Answer correctly and rack up trust (no sabotage)");
+            if (c==0){ f.moleActive=true; moleSabotage(f,(int)(s*0.6),13,"buzzed in with confident wrong answers"); bank((int)(s*0.4)); p("  \"It's definitely Jupiter!\" (It was not.) " + money((int)(s*0.4)) + " banked."); }
+            else if (c==1){ f.moleActive=false; moleSabotage(f,(int)(s*0.3),5,"sat on the buzzer until easy questions timed out"); bank((int)(s*0.7)); p("  You 'think hard' until the buzzer dies. " + money((int)(s*0.7)) + " banked."); }
+            else { f.moleActive=true; mole.suspicion=(int)clamp(mole.suspicion-8,0,100); bank(s); p("  You nail every question. The team adores you. " + money(s) + " banked."); }
+        } else {
+            int c = choose("The category is announced. You...",
+                    "Take the buzzer and answer aggressively",
+                    "Let the loudest player buzz and back them up",
+                    "Quietly track WHO keeps overriding correct answers");
+            int earned; boolean track=(c==2);
+            boolean sab = aiMoleSabotages();
+            f.moleActive = (c==0)? RNG.nextBoolean() : true;
+            earned = (c==0)? (RNG.nextDouble()<0.6? s : (int)(s*0.55)) : (int)(s*0.8);
+            if (sab){ earned=(int)(earned*0.5); moleSabotage(f,(int)(s*0.45),11,"kept overriding correct answers with wrong ones"); }
+            bank(earned);
+            p("  The final buzzer sounds. Banked: " + money(earned) + ".");
+            if (track){ p("  By tracking the overrides, a pattern emerged..."); revealObservation(f); }
+        }
+        f.molePursuedEdge=false;
+        return f;
+    }
+
+    // ---- Challenge 4: THE BLIND TREK ----
+    RoundFacts chBlindTrek() {
+        RoundFacts f = new RoundFacts();
+        int s = stake(45000);
+        p("  CHALLENGE: THE BLIND TREK");
+        p("    .--.    Half the team is blindfolded; the other half must guide them");
+        p("   /    \\   across a ravine by voice alone. One wrong direction sends a");
+        p("   \\_..o/   pack of 'gold' tumbling. " + money(s) + " rides on the crossing.");
+        assignGroups(f, "the blindfolded line", "the guides");
+        p();
+
+        if (humanIsMole) {
+            int c = choose("You are a GUIDE. As your blindfolded partner steps out...",
+                    "Send them the wrong way 'by accident' (big sabotage)",
+                    "Give vague, late directions (subtle drift)",
+                    "Guide them flawlessly to look trustworthy (no sabotage)");
+            if (c==0){ f.moleActive=true; moleSabotage(f,(int)(s*0.55),12,"steered a blindfolded teammate the wrong way"); bank((int)(s*0.45)); p("  \"Left! No -- your other left!\" A bag of gold drops into the ravine. " + money((int)(s*0.45)) + " banked."); }
+            else if (c==1){ f.moleActive=false; moleSabotage(f,(int)(s*0.3),6,"gave vague, late directions that cost time"); bank((int)(s*0.7)); p("  Just hesitant enough. They wobble but mostly make it. " + money((int)(s*0.7)) + " banked."); }
+            else { f.moleActive=true; mole.suspicion=(int)clamp(mole.suspicion-6,0,100); bank(s); p("  Calm, perfect guidance. People thank you. " + money(s) + " banked."); }
+        } else {
+            int c = choose("You're blindfolded and depend on a guide. You...",
+                    "Move quickly on every command (fast, risky)",
+                    "Step only on clear, repeated commands (slow, safe)",
+                    "Memorize WHOSE guidance keeps going wrong");
+            int earned; boolean listen=(c==2);
+            boolean sab = aiMoleSabotages();
+            f.moleActive = true;
+            earned = (c==0)? (RNG.nextDouble()<0.55? s:(int)(s*0.5)) : (int)(s*0.82);
+            if (sab){ earned=(int)(earned*0.5); moleSabotage(f,(int)(s*0.45),10,"kept calling out the wrong direction"); }
+            bank(earned);
+            p("  You reach the far ledge. Banked: " + money(earned) + ".");
+            if (listen){ p("  Memorizing the voices, one guide's 'mistakes' stood out..."); revealObservation(f); }
+        }
+        f.molePursuedEdge=false;
+        return f;
+    }
+
+    // ---- Challenge 5: THE AUCTION (exemptions!) ----
+    RoundFacts chAuction() {
+        RoundFacts f = new RoundFacts();
+        int s = stake(35000);
+        p("  CHALLENGE: THE AUCTION");
+        p("    /$$$$\\  Lots are auctioned -- but you bid with POT MONEY. Some lots");
+        p("    |GAVEL|  are real advantages, some are junk, and ONE is an EXEMPTION");
+        p("    \\____/   from the next execution. Spend wisely; the pot pays the bills.");
+        assignGroups(f, "the front row", "the back row");
+        p();
+
+        if (humanIsMole) {
+            int c = choose("You hold a bidding paddle. The exemption lot comes up...",
+                    "Drive the bidding sky-high to drain the pot (big sabotage)",
+                    "Win a 'junk' lot for a small amount to look eager (subtle)",
+                    "Sit on your hands and bank trust (no sabotage)");
+            if (c==0){ f.moleActive=true; f.molePursuedEdge=true; int drain=(int)(s*0.7); moleSabotage(f,drain,11,"drove the auction bidding sky-high, draining the pot"); pot=Math.max(0,pot-drain/2); bank((int)(s*0.3)); p("  \"" + money(drain) + " going once...\" The pot hemorrhages. " + money((int)(s*0.3)) + " net banked."); }
+            else if (c==1){ f.moleActive=false; f.molePursuedEdge=true; moleSabotage(f,(int)(s*0.25),5,"spent pot money on a worthless lot"); bank((int)(s*0.7)); p("  You buy a box of 'mystery' (it's rocks). " + money((int)(s*0.7)) + " banked."); }
+            else { f.moleActive=false; f.molePursuedEdge=false; mole.suspicion=(int)clamp(mole.suspicion-7,0,100); bank(s); p("  You bid on nothing, frugal and team-minded. " + money(s) + " banked."); }
+        } else {
+            int c = choose("The EXEMPTION lot is up. You...",
+                    "Bid POT money hard to win the exemption (safe, but it costs the team)",
+                    "Refuse to spend the pot and bid on nothing (team-first)",
+                    "Watch who fights hardest to drain the pot");
+            boolean watch=(c==2);
+            boolean sab = aiMoleSabotages();
+            f.moleActive = sab;
+            int earned = (int)(s*0.8);
+            if (c==0){ int cost=(int)(s*0.5); pot=Math.max(0,pot-cost); human.exempt=true; p("  You win the EXEMPTION for " + money(cost) + " of pot money. You're safe next execution."); }
+            if (sab){ earned=(int)(earned*0.55); f.molePursuedEdge=RNG.nextBoolean(); moleSabotage(f,(int)(s*0.4),9,"bid wildly to bleed the pot at auction"); }
+            bank(earned);
+            p("  The gavel falls. Net banked: " + money(earned) + ".");
+            if (watch){ p("  Watching the paddles, one bidder seemed to WANT the pot gone..."); revealObservation(f); }
+        }
+        return f;
+    }
+
+    // ---- Challenge 6: THE COUNTDOWN (time bomb prop) ----
+    RoundFacts chBomb() {
+        RoundFacts f = new RoundFacts();
+        int s = stake(55000);
+        p("  CHALLENGE: THE COUNTDOWN");
+        p("    [ 00:30 ]  A prop 'device' counts down. Cut the right wires in order");
+        p("    | | | |    to bank " + money(s) + ". Cut wrong, and the pot 'detonates' to");
+        p("    /=====\\    a fraction. One player reads the manual to the rest.");
+        assignGroups(f, "the wire crew", "the manual reader");
+        p();
+
+        if (humanIsMole) {
+            int c = choose("You volunteer to READ THE MANUAL aloud. You...",
+                    "Call the wires in the wrong order (big sabotage)",
+                    "'Lose your place' and stall near zero (subtle)",
+                    "Read it perfectly to bank goodwill (no sabotage)");
+            if (c==0){ f.moleActive=true; moleSabotage(f,(int)(s*0.65),14,"read the defusal steps in the wrong order"); bank((int)(s*0.35)); p("  \"Red, then... green!\" The buzzer screams. " + money((int)(s*0.35)) + " banked."); }
+            else if (c==1){ f.moleActive=false; moleSabotage(f,(int)(s*0.3),6,"kept 'losing their place' in the manual near zero"); bank((int)(s*0.7)); p("  \"Hang on -- where was I?\" Tick. Tick. " + money((int)(s*0.7)) + " banked."); }
+            else { f.moleActive=true; mole.suspicion=(int)clamp(mole.suspicion-8,0,100); bank(s); p("  Flawless reading. The wire crew trusts you fully. " + money(s) + " banked."); }
+        } else {
+            int c = choose("You're on the WIRE CREW. You...",
+                    "Cut exactly what the reader says, fast",
+                    "Pause to confirm each instruction (slow, safer)",
+                    "Watch whether the READER is steering you wrong");
+            boolean watch=(c==2);
+            boolean sab = aiMoleSabotages();
+            f.moleActive = sab;
+            int earned = (c==0)? (RNG.nextDouble()<0.6? s:(int)(s*0.4)) : (int)(s*0.8);
+            if (sab){ earned=(int)(earned*0.45); moleSabotage(f,(int)(s*0.5),12,"read the defusal steps out of order"); }
+            bank(earned);
+            p("  The clock stops. Banked: " + money(earned) + ".");
+            if (watch){ p("  Watching the reader's eyes, you caught a deliberate slip..."); revealObservation(f); }
+        }
+        f.molePursuedEdge=false;
+        return f;
+    }
+
+    // ---- Challenge 7: THE MIRROR MAZE ----
+    RoundFacts chMaze() {
+        RoundFacts f = new RoundFacts();
+        int s = stake(42000);
+        p("  CHALLENGE: THE MIRROR MAZE");
+        p("    |><|    A labyrinth of mirrored glass. One player watches from a");
+        p("    |  |    balcony and calls the turns; the rest carry cash bags blind");
+        p("    |><|    through the reflections. " + money(s) + " if everyone gets out.");
+        assignGroups(f, "the spotters", "the runners");
+        p();
+        if (humanIsMole) {
+            int c = choose("You're the SPOTTER on the balcony. As your team enters...",
+                    "Call confident turns straight into the dead ends (big sabotage)",
+                    "Delay every call by a beat so the clock bleeds (subtle)",
+                    "Guide them out cleanly to bank trust (no sabotage)");
+            if (c==0){ f.moleActive=true; moleSabotage(f,(int)(s*0.55),12,"called the maze turns straight into the glass"); bank((int)(s*0.45)); p("  \"Left! Left!\" They smack into a mirror. " + money((int)(s*0.45)) + " banked."); }
+            else if (c==1){ f.moleActive=false; moleSabotage(f,(int)(s*0.3),6,"let every maze call land a half-second too late"); bank((int)(s*0.7)); p("  Always a beat behind. They wander, frustrated. " + money((int)(s*0.7)) + " banked."); }
+            else { f.moleActive=true; mole.suspicion=(int)clamp(mole.suspicion-7,0,100); bank(s); p("  Crisp directions. They thank the spotter -- you. " + money(s) + " banked."); }
+        } else {
+            int c = choose("You're a RUNNER in the mirrors. You...",
+                    "Trust the spotter and move fast",
+                    "Feel the walls and go slow (safe, modest)",
+                    "Track WHICH spotter's calls keep going wrong");
+            boolean watch=(c==2);
+            boolean sab = aiMoleSabotages();
+            f.moleActive = RNG.nextBoolean();
+            int earned = (c==1)? (int)(s*0.8) : (RNG.nextDouble()<0.6? s:(int)(s*0.5));
+            if (sab){ earned=(int)(earned*0.5); moleSabotage(f,(int)(s*0.45),10,"kept calling runners into the dead ends"); }
+            bank(earned);
+            p("  You stumble into daylight. Banked: " + money(earned) + ".");
+            if (watch){ p("  Tracking the calls, one spotter's 'mistakes' clustered..."); revealObservation(f); }
+        }
+        f.molePursuedEdge=false;
+        return f;
+    }
+
+    // ---- Challenge 8: THE CIPHER ROOM ----
+    RoundFacts chCipher() {
+        RoundFacts f = new RoundFacts();
+        int s = stake(38000);
+        p("  CHALLENGE: THE CIPHER ROOM");
+        p("    [A=?]   A locked case holds the cash. One player reads a cipher key");
+        p("    [B=?]   aloud while the rest decode the combination. A single wrong");
+        p("    [C=?]   letter and the case stays shut. " + money(s) + " inside.");
+        assignGroups(f, "the key holder", "the decoders");
+        p();
+        if (humanIsMole) {
+            int c = choose("You hold the CIPHER KEY. You...",
+                    "Swap two letters and swear the key is right (big sabotage)",
+                    "Read it haltingly so the timer wins (subtle)",
+                    "Read it perfectly to look indispensable (no sabotage)");
+            if (c==0){ f.moleActive=true; moleSabotage(f,(int)(s*0.6),13,"fed the decoders two swapped cipher letters"); bank((int)(s*0.4)); p("  The case stays sealed. \"I read it right!\" you insist. " + money((int)(s*0.4)) + " banked."); }
+            else if (c==1){ f.moleActive=false; moleSabotage(f,(int)(s*0.28),6,"read the cipher key just slowly enough to stall"); bank((int)(s*0.72)); p("  \"B... as in... boy...\" Tick. " + money((int)(s*0.72)) + " banked."); }
+            else { f.moleActive=true; mole.suspicion=(int)clamp(mole.suspicion-8,0,100); bank(s); p("  Letter-perfect. The case clicks open. " + money(s) + " banked."); }
+        } else {
+            int c = choose("You're a DECODER. You...",
+                    "Decode fast on the key holder's word",
+                    "Cross-check every letter twice (slow, safe)",
+                    "Watch whether the KEY HOLDER is feeding bad letters");
+            boolean watch=(c==2);
+            boolean sab = aiMoleSabotages();
+            f.moleActive = sab;
+            int earned = (c==1)? (int)(s*0.82) : (RNG.nextDouble()<0.6? s:(int)(s*0.45));
+            if (sab){ earned=(int)(earned*0.45); moleSabotage(f,(int)(s*0.5),11,"slipped swapped letters into the cipher key"); }
+            bank(earned);
+            p("  The case finally opens. Banked: " + money(earned) + ".");
+            if (watch){ p("  Cross-checking, you caught a deliberate letter swap..."); revealObservation(f); }
+        }
+        f.molePursuedEdge=false;
+        return f;
+    }
+
+    // ---- Challenge 9: THE HIGH WIRE ----
+    RoundFacts chWire() {
+        RoundFacts f = new RoundFacts();
+        int s = stake(48000);
+        p("  CHALLENGE: THE HIGH WIRE");
+        p("    o/|     A steel cable spans a gorge. Players clip on and inch across");
+        p("    /|      carrying strongboxes; a spotter manages each safety line.");
+        p("    / \\     Drop a box and the cash is gone. " + money(s) + " on the wire.");
+        assignGroups(f, "the crossers", "the spotters");
+        p();
+        if (humanIsMole) {
+            int c = choose("You manage a SAFETY LINE. As your partner crosses...",
+                    "Jerk the line so they drop the strongbox (big sabotage)",
+                    "Keep it just slack enough to slow them (subtle)",
+                    "Tend the line perfectly to look reliable (no sabotage)");
+            if (c==0){ f.moleActive=true; moleSabotage(f,(int)(s*0.58),12,"yanked a safety line and a strongbox fell into the gorge"); bank((int)(s*0.42)); p("  The box tumbles end over end into the mist. " + money((int)(s*0.42)) + " banked."); }
+            else if (c==1){ f.moleActive=false; moleSabotage(f,(int)(s*0.3),6,"kept the safety line sloppy to slow the crossing"); bank((int)(s*0.7)); p("  They wobble, clutching the box, losing time. " + money((int)(s*0.7)) + " banked."); }
+            else { f.moleActive=true; mole.suspicion=(int)clamp(mole.suspicion-6,0,100); bank(s); p("  Steady hands on the line. They cross safe. " + money(s) + " banked."); }
+        } else {
+            int c = choose("You're a CROSSER on the wire. You...",
+                    "Move quick and trust your spotter",
+                    "Inch across, testing every step (slow, safe)",
+                    "Feel WHOSE line keeps going slack at the worst moment");
+            boolean watch=(c==2);
+            boolean sab = aiMoleSabotages();
+            f.moleActive = true;
+            int earned = (c==1)? (int)(s*0.8) : (RNG.nextDouble()<0.55? s:(int)(s*0.5));
+            if (sab){ earned=(int)(earned*0.5); moleSabotage(f,(int)(s*0.45),10,"let the safety line go slack at the worst moment"); }
+            bank(earned);
+            p("  Boots hit solid ground. Banked: " + money(earned) + ".");
+            if (watch){ p("  Feeling the line, one spotter's slack wasn't an accident..."); revealObservation(f); }
+        }
+        f.molePursuedEdge=false;
+        return f;
+    }
+
+    // ---- Challenge 10: THE MEMORY WALL ----
+    RoundFacts chMemory() {
+        RoundFacts f = new RoundFacts();
+        int s = stake(36000);
+        p("  CHALLENGE: THE MEMORY WALL");
+        p("    [#@%]   A wall of symbols lights up for ten seconds, then goes dark.");
+        p("    [%#@]   One caller recites the pattern from memory while the rest");
+        p("    [@%#]   punch it in. Every correct row banks part of " + money(s) + ".");
+        assignGroups(f, "the caller", "the keypad crew");
+        p();
+        if (humanIsMole) {
+            int c = choose("You're the CALLER reciting the pattern. You...",
+                    "Confidently recite a scrambled pattern (big sabotage)",
+                    "'Blank out' on the last rows near the buzzer (subtle)",
+                    "Recite it flawlessly to bank goodwill (no sabotage)");
+            if (c==0){ f.moleActive=true; moleSabotage(f,(int)(s*0.6),13,"recited a confidently scrambled memory pattern"); bank((int)(s*0.4)); p("  \"Star, square, star --\" Wrong, all wrong. " + money((int)(s*0.4)) + " banked."); }
+            else if (c==1){ f.moleActive=false; moleSabotage(f,(int)(s*0.3),6,"'blanked' on the final rows as the clock died"); bank((int)(s*0.7)); p("  \"The last row was... uh...\" Buzzer. " + money((int)(s*0.7)) + " banked."); }
+            else { f.moleActive=true; mole.suspicion=(int)clamp(mole.suspicion-8,0,100); bank(s); p("  Every row perfect. The crew is amazed. " + money(s) + " banked."); }
+        } else {
+            int c = choose("You're on the KEYPAD CREW. You...",
+                    "Punch in fast on the caller's word",
+                    "Make the caller confirm each row (slow, safe)",
+                    "Memorize the wall yourself and watch the caller for lies");
+            boolean watch=(c==2);
+            boolean sab = aiMoleSabotages();
+            f.moleActive = sab;
+            int earned = (c==1)? (int)(s*0.82) : (RNG.nextDouble()<0.6? s:(int)(s*0.5));
+            if (sab){ earned=(int)(earned*0.45); moleSabotage(f,(int)(s*0.48),11,"called out a scrambled version of the pattern"); }
+            bank(earned);
+            p("  The wall resets. Banked: " + money(earned) + ".");
+            if (watch){ p("  You memorized it too -- and the caller's version didn't match..."); revealObservation(f); }
+        }
+        f.molePursuedEdge=false;
+        return f;
+    }
+
+    // ---- Challenge 11: THE RELAY DASH ----
+    RoundFacts chRelay() {
+        RoundFacts f = new RoundFacts();
+        int s = stake(44000);
+        p("  CHALLENGE: THE RELAY DASH");
+        p("    >>o>>   A timed relay: sprint a sloshing pail of 'liquid gold' and");
+        p("    >>o>>   hand it off clean. Every full pail that reaches the tank");
+        p("    [TANK]  banks part of " + money(s) + ". Spill on the handoff and it's lost.");
+        assignGroups(f, "the early legs", "the anchor legs");
+        p();
+        if (humanIsMole) {
+            int c = choose("You run a relay leg. At YOUR handoff you...",
+                    "Fumble the pail so it spills everywhere (big sabotage)",
+                    "Jog your leg a touch slow to bleed the clock (subtle)",
+                    "Run clean and hand off perfectly (no sabotage)");
+            if (c==0){ f.moleActive=true; moleSabotage(f,(int)(s*0.55),12,"fumbled the handoff and spilled a full pail"); bank((int)(s*0.45)); p("  Gold splashes across the dirt. \"Sorry! Slippery!\" " + money((int)(s*0.45)) + " banked."); }
+            else if (c==1){ f.moleActive=false; moleSabotage(f,(int)(s*0.3),6,"jogged their relay leg suspiciously slow"); bank((int)(s*0.7)); p("  You 'pace yourself'. The anchor waits and waits. " + money((int)(s*0.7)) + " banked."); }
+            else { f.moleActive=true; mole.suspicion=(int)clamp(mole.suspicion-6,0,100); bank(s); p("  Fast legs, clean hands. The tank fills. " + money(s) + " banked."); }
+        } else {
+            int c = choose("You take a relay leg. You...",
+                    "Sprint flat-out and hand off fast",
+                    "Run controlled to never spill (slow, safe)",
+                    "Hang at the handoff zone watching WHO keeps fumbling");
+            boolean watch=(c==2);
+            boolean sab = aiMoleSabotages();
+            f.moleActive = RNG.nextBoolean();
+            int earned = (c==1)? (int)(s*0.8) : (RNG.nextDouble()<0.6? s:(int)(s*0.45));
+            if (sab){ earned=(int)(earned*0.5); moleSabotage(f,(int)(s*0.45),10,"kept 'accidentally' spilling at the handoff"); }
+            bank(earned);
+            p("  The tank settles. Banked: " + money(earned) + ".");
+            if (watch){ p("  Watching the handoffs, one runner's spills weren't bad luck..."); revealObservation(f); }
+        }
+        f.molePursuedEdge=false;
+        return f;
+    }
+
+    // ---- Challenge 12: THE STAKEOUT ----
+    RoundFacts chStakeout() {
+        RoundFacts f = new RoundFacts();
+        int s = stake(40000);
+        p("  CHALLENGE: THE STAKEOUT");
+        p("    [o o]   A bank of monitors flickers. Hidden in the feeds is a code");
+        p("    |___|   that unlocks the night's cash. Watchers call out digits as");
+        p("    /   \\   they flash. Miss the sequence and the vault stays shut. " + money(s) + ".");
+        assignGroups(f, "the monitor wall", "the keypad");
+        p();
+        if (humanIsMole) {
+            int c = choose("You're glued to the MONITORS. When the code flashes...",
+                    "Call out two wrong digits with total confidence (big sabotage)",
+                    "'Miss' one digit and shrug (subtle)",
+                    "Call the full code cleanly to bank trust (no sabotage)");
+            if (c==0){ f.moleActive=true; moleSabotage(f,(int)(s*0.6),13,"called out wrong digits from the surveillance feed"); bank((int)(s*0.4)); p("  \"Seven! Two!\" It was four and nine. " + money((int)(s*0.4)) + " banked."); }
+            else if (c==1){ f.moleActive=false; moleSabotage(f,(int)(s*0.3),6,"'missed' a digit as the code flashed past"); bank((int)(s*0.7)); p("  \"Did anyone catch that one? No? Darn.\" " + money((int)(s*0.7)) + " banked."); }
+            else { f.moleActive=true; mole.suspicion=(int)clamp(mole.suspicion-7,0,100); bank(s); p("  Every digit, dead on. The vault opens. " + money(s) + " banked."); }
+        } else {
+            int c = choose("You're on the KEYPAD waiting for digits. You...",
+                    "Punch in instantly as digits are called",
+                    "Ask for every digit to be repeated (slow, safe)",
+                    "Split your eyes between the feed and the WATCHERS");
+            boolean watch=(c==2);
+            boolean sab = aiMoleSabotages();
+            f.moleActive = sab;
+            int earned = (c==1)? (int)(s*0.82) : (RNG.nextDouble()<0.6? s:(int)(s*0.5));
+            if (sab){ earned=(int)(earned*0.45); moleSabotage(f,(int)(s*0.5),11,"called wrong digits off the monitors"); }
+            bank(earned);
+            p("  The vault hums open. Banked: " + money(earned) + ".");
+            if (watch){ p("  Splitting your focus, you caught a watcher calling fake digits..."); revealObservation(f); }
+        }
+        f.molePursuedEdge=false;
+        return f;
+    }
+
+    /** When a contestant chooses to "watch", give them a strong, true read on the Mole. */
+    void revealObservation(RoundFacts f) {
+        String obs;
+        if (f.moleSabotaged) {
+            obs = "  >> KEY CLUE: " + mole.name + " (" + mole.quirk + ") " + (f.roleDesc==null?"acted strangely":f.roleDesc) + ".";
+            moleTrail.add("Mission " + round + " [observed]: " + mole.name + " " + (f.roleDesc==null?"acted strangely":f.roleDesc) + ".");
+        } else {
+            // Mole laid low this round; the watcher learns a behavioural read instead.
+            obs = "  >> READ: " + mole.name + " was conspicuously " + (f.moleActive?"in the thick of it":"hanging back") + " and tried a little too hard to look normal.";
+        }
+        p(obs);
+        bump(mole.name, 3);
+        clueLog.add("Mission " + round + ": " + obs.trim());
+    }
+
+    /* ============================== CLUES ================================= */
+    void bump(String name, int amt) {
+        notebook.put(name, notebook.getOrDefault(name, 0) + amt);
+    }
+
+    /** End-of-mission "Mole Watch": clues for the contestant, weighted toward the real Mole. */
+    void dropClues(RoundFacts f) {
+        p();
+        p("  ............................ MOLE WATCH ............................");
+        List<String> lines = new ArrayList<>();
+
+        // Real-Mole clue(s).
+        String mtell = f.roleDesc != null ? f.roleDesc :
+                (f.moleActive ? "was unusually busy in the middle of everything" : "drifted to the edge of the action");
+        lines.add(mole.name + " " + mtell + " -- and " + mole.quirk + ".");
+        bump(mole.name, f.moleSabotaged ? 3 : 2);
+        moleTrail.add("Mission " + round + ": " + mole.name + " " + mtell + ".");
+
+        if (f.moleSabotaged && RNG.nextBoolean()) {
+            lines.add("The pot came up short again right where " + mole.name + " was standing.");
+            bump(mole.name, 2);
+        }
+
+        // Red herrings about innocents.
+        List<Player> innocents = new ArrayList<>();
+        for (Player pl : alive()) if (!pl.isMole && !pl.isHuman) innocents.add(pl);
+        Collections.shuffle(innocents, RNG);
+        int herrings = Math.min(2, innocents.size());
+        for (int i = 0; i < herrings; i++) {
+            Player r = innocents.get(i);
+            String[] hr = {
+                r.name + " got weirdly defensive when the money came up short.",
+                r.name + " kept glancing at the cameras -- nerves, or a tell?",
+                r.name + " volunteered for an odd job nobody else wanted.",
+                r.name + " was the last to agree on the team's plan."
+            };
+            lines.add(hr[RNG.nextInt(hr.length)]);
+            bump(r.name, 1);
+        }
+        Collections.shuffle(lines, RNG);
+        for (String l : lines) { p("   * " + l); clueLog.add("Mission " + round + ": " + l); }
+        p("  ...................................................................");
+        pause();
+    }
+
+    /* =============================== QUIZ ================================== */
+    // Recorded each time the human takes the quiz, so an execution can explain WHY.
+    int lastQuizScore = -1;
+    boolean missIdentity, missActive, missGroup, missHelpHurt, missEdge;
+
+    /** Run the human contestant's quiz; return score 0..100. */
+    int humanQuiz(RoundFacts f) {
+        quizArt();
+        p("  Answer honestly about the MOLE'S identity. Type 'L' at any prompt");
+        p("  to review your clue log and suspicion notebook first.");
+
+        int score = 0;
+        // Q1: identity (worth 2x weight via 40 points)
+        List<Player> suspects = new ArrayList<>();
+        for (Player pl : alive()) if (!pl.isHuman) suspects.add(pl);
+        int guess = quizPick("Q1. Who is the Mole?", suspects);
+        missIdentity = (suspects.get(guess) != mole);
+        if (!missIdentity) { score += 40; p("    (You will only learn if this was right at the finale.)"); }
+        // Q2: active or passive
+        int a2 = quizAsk("Q2. Today, did the Mole take an ACTIVE role or HANG BACK?",
+                "Active, right in the middle of it", "Hung back at the edges");
+        missActive = !((a2 == 0) == f.moleActive);
+        if (!missActive) score += 15;
+        // Q3: group (randomize which slot holds the truth)
+        boolean truthFirst = RNG.nextBoolean();
+        String optA = truthFirst ? groupOptionA(f) : groupOptionB(f);
+        String optB = truthFirst ? groupOptionB(f) : groupOptionA(f);
+        int a3 = quizAsk("Q3. Which group was the Mole in today?", optA, optB);
+        missGroup = !((a3 == 0) == truthFirst);
+        if (!missGroup) score += 15;
+        // Q4: helped or hurt
+        int a4 = quizAsk("Q4. Did the Mole's actions HELP or HURT the pot today?",
+                "Helped it grow", "Hurt it / kept it low");
+        missHelpHurt = !((a4 == 1) == f.moleSabotaged);
+        if (!missHelpHurt) score += 15;
+        // Q5: chased an edge?
+        int a5 = quizAsk("Q5. Did the Mole chase an exemption or advantage today?",
+                "Yes, they angled for an edge", "No, they didn't");
+        missEdge = !((a5 == 0) == f.molePursuedEdge);
+        if (!missEdge) score += 15;
+
+        p();
+        // The notebook now matters: a clear, correct case sharpens tonight's read.
+        int instinct = notebookInstinctBonus();
+        if (instinct > 0) {
+            score = (int) clamp(score + instinct, 0, 100);
+            p("  Your notebook gave you real conviction tonight (+" + instinct + ").");
+        } else if (instinct < 0) {
+            score = (int) clamp(score + instinct, 0, 100);
+            p("  Your notebook is fixated on " + topSuspect() + " -- and the tunnel vision cost you (" + instinct + ").");
+        }
+        p("  Quiz submitted. Your read tonight scored " + score + "/100 internally.");
+        lastQuizScore = score;
+        pause();
+        return score;
+    }
+
+    int quizPick(String q, List<Player> suspects) {
+        while (true) {
+            p();
+            p("  " + q);
+            for (int i = 0; i < suspects.size(); i++) p("    " + (i + 1) + ") " + suspects.get(i).name + "  (" + suspects.get(i).quirk + ")");
+            p("    L) Review my clue log / suspicion notebook");
+            System.out.print("  > ");
+            String in = readLine();
+            if (in.equalsIgnoreCase("L")) { reviewClues(); continue; }
+            try { int v = Integer.parseInt(in); if (v >= 1 && v <= suspects.size()) return v - 1; } catch (Exception ignored) {}
+            if (in.isEmpty() && !SC.hasNextLine()) return 0;
+            p("  (Type a number, or L to review.)");
+        }
+    }
+
+    int quizAsk(String q, String a, String b) {
+        while (true) {
+            p();
+            p("  " + q);
+            p("    1) " + a);
+            p("    2) " + b);
+            p("    L) Review clue log");
+            System.out.print("  > ");
+            String in = readLine();
+            if (in.equalsIgnoreCase("L")) { reviewClues(); continue; }
+            try { int v = Integer.parseInt(in); if (v == 1 || v == 2) return v - 1; } catch (Exception ignored) {}
+            if (in.isEmpty() && !SC.hasNextLine()) return 0;
+            p("  (Type 1, 2, or L.)");
+        }
+    }
+
+    String groupOptionA(RoundFacts f) { return f.moleGroup; }
+    String groupOptionB(RoundFacts f) {
+        if (f.moleGroupAlt != null && !f.moleGroupAlt.equals(f.moleGroup)) return f.moleGroupAlt;
+        // a plausible alternative group label
+        String[] alts = {"the other team", "the opposite side", "the second group", "somewhere else entirely"};
+        return alts[Math.abs(f.moleGroup.hashCode()) % alts.length];
+    }
+
+    void reviewClues() {
+        p();
+        p("  ===== YOUR CLUE LOG =====");
+        if (clueLog.isEmpty()) p("   (empty so far)");
+        for (String c : clueLog) p("   - " + c);
+        p();
+        p("  ===== SUSPICION NOTEBOOK (your running tally) =====");
+        List<Map.Entry<String,Integer>> es = new ArrayList<>(notebook.entrySet());
+        es.removeIf(e -> e.getKey().equals(human.name));
+        es.sort((x,y) -> y.getValue() - x.getValue());
+        for (Map.Entry<String,Integer> e : es) {
+            if (isAliveName(e.getKey()))
+                p("   " + leftpad(e.getKey(), 8) + " " + rep("|", Math.min(e.getValue(),30)) + " (" + e.getValue() + ")");
+        }
+        p("  =================================================");
+    }
+
+    boolean isAliveName(String n) { for (Player pl : alive()) if (pl.name.equals(n)) return true; return false; }
+
+    /**
+     * Fix: the notebook used to be a dead memo pad. Now it BITES, and symmetrically.
+     * A clear, correct case against the real Mole converts into quiz points (up to
+     * +14); confident tunnel-vision on the WRONG player now genuinely tanks your
+     * score (down to -15), so bad detective work is punished as hard as good work
+     * is rewarded. A faint lean (margin < 2) is treated as honest uncertainty and
+     * costs nothing -- only a committed, hard-locked wrong read bleeds points.
+     */
+    int notebookInstinctBonus() {
+        String top = topSuspect();
+        if (top == null) return 0;
+        int topVal = notebook.getOrDefault(top, 0);
+        if (topVal <= 0) return 0;
+        int second = 0;
+        for (Map.Entry<String,Integer> e : notebook.entrySet()) {
+            if (e.getKey().equals(human.name) || e.getKey().equals(top)) continue;
+            if (!isAliveName(e.getKey())) continue;
+            second = Math.max(second, e.getValue());
+        }
+        int margin = topVal - second;                  // how decisive your read is
+        if (top.equals(mole.name)) {
+            return (int) clamp(4 + margin * 1.5, 4, 14);       // correct -> +4..+14
+        }
+        if (margin < 2) return 0;                              // honest uncertainty is free
+        return (int) clamp(-4 - (margin - 1) * 2.5, -15, -4);  // hard wrong read -> -6..-15
+    }
+
+    /**
+     * Dynamic competence: anyone who survives an execution gets a little sharper.
+     * The field narrows to its most capable players, so late-game quizzes become a
+     * brutal survival of the fittest rather than the same round-one RNG roll.
+     * Applies to the surviving AI Mole too -- a Mole who keeps dodging gets craftier,
+     * which (via aiMoleSabotages' competence term) makes them harder to pin down.
+     */
+    void survivorsHarden() {
+        for (Player pl : alive()) {
+            if (pl.isHuman) continue;
+            pl.competence = clamp(pl.competence + 0.03, 0.0, 0.96);
+        }
+    }
+
+    /* =========================== AI QUIZ SCORE ============================ */
+    int aiQuizScore(Player pl, RoundFacts f) {
+        // A stable, skill-driven backbone. Competence is the signal; randomness is
+        // a gentle wobble, NOT a wrecking ball that clips well-reasoned reads.
+        double base = 38 + pl.competence * 40;          // 38..78 from skill
+        base += RNG.nextInt(11) - 5;                    // +-5 noise (was a punishing +-10)
+
+        // "Reading" the Mole is now a GRADED edge, not an all-or-nothing +18 jackpot.
+        // Befriended players (moleRapport) and framed/distracted players (frameLevel)
+        // are less likely to land the read.
+        double idChance = 0.12 + mole.suspicion / 160.0 + pl.competence * 0.25
+                          - pl.frameLevel * 0.10 - pl.moleRapport * 0.12;
+        if (RNG.nextDouble() < clamp(idChance, 0.03, 0.92)) base += 8 + RNG.nextInt(7); // +8..+14
+        else base -= 3;
+
+        base -= pl.frameLevel * 4;                      // a framed contestant is on the back foot
+        return (int) clamp(base, 0, 100);
+    }
+
+    /* ============================ EXECUTIONS ============================== */
+    void executionContestantMode(RoundFacts f, int humanScore) {
+        if (consumeExecutionSkip()) {
+            p();
+            p("  No execution tonight -- last mission's double already thinned the ranks.");
+            clearExemptions();
+            survivorsHarden();
+            return;
+        }
+        Map<Player, Integer> scores = new LinkedHashMap<>();
+        for (Player pl : alive()) {
+            if (pl.isMole) continue;            // the Mole is never executed
+            scores.put(pl, pl.isHuman ? humanScore : aiQuizScore(pl, f));
+        }
+        int howMany = pendingDoubleExecution ? 2 : 1;
+        pendingDoubleExecution = false;
+        for (int k = 0; k < howMany && countContestants() > 0; k++) {
+            Player victim = lowestNonExempt(scores);
+            if (victim == null) break;
+            int victimScore = scores.getOrDefault(victim, 0);
+            scores.remove(victim);
+            doExecute(victim, f, humanScore);
+            if (victim.isHuman) { offerSpectate(f); return; }
+            // The Mole show's signature beat: how close was YOUR neck to the block?
+            if (k == 0 && !scores.isEmpty()) {
+                int margin = humanScore - victimScore;
+                if (margin >= 0 && margin <= 8)
+                    p("  You survived by a hair -- only " + margin + " points clear of the cut.");
+            }
+        }
+        clearExemptions();
+        survivorsHarden();
+        if (round >= 2 && alive().size() <= 5)
+            p("  The survivors look sharper now -- every remaining read is a careful one.");
+    }
+
+    void executionMoleMode(RoundFacts f) {
+        if (consumeExecutionSkip()) {
+            p();
+            p("  No execution tonight -- last mission's double already sent two home.");
+            p("  Suspicion meter after tonight: " + meter(mole.suspicion));
+            clearExemptions();
+            survivorsHarden();
+            return;
+        }
+        Map<Player, Integer> scores = new LinkedHashMap<>();
+        StringBuilder suspect = new StringBuilder();
+        for (Player pl : alive()) {
+            if (pl.isMole) continue;            // that's you
+            scores.put(pl, aiQuizScore(pl, f));
+        }
+        quizArt();
+        p("  The contestants file in for the quiz. You watch, untouchable.");
+        int howMany = pendingDoubleExecution ? 2 : 1;
+        pendingDoubleExecution = false;
+        for (int k = 0; k < howMany && scores.size() > 0; k++) {
+            Player victim = lowestNonExempt(scores);
+            if (victim == null) break;
+            scores.remove(victim);
+            executedArt(victim.name);
+            p("  " + victim.name + " scored lowest -- they never had a firm read on you.");
+            victim.eliminated = true;
+            pause();
+        }
+        p("  Suspicion meter after tonight: " + meter(mole.suspicion));
+        clearExemptions();
+        survivorsHarden();
+        if (round >= 2 && alive().size() <= 5)
+            p("  The remaining hunters are getting sharp. Watch your step.");
+    }
+
+    int countContestants() { int c=0; for (Player pl: alive()) if(!pl.isMole) c++; return c; }
+
+    Player lowestNonExempt(Map<Player,Integer> scores) {
+        if (scores == null || scores.isEmpty()) return null;
+        // 1) Normal case: the weakest read among players who are NOT exempt.
+        Player pick = weakestAmong(scores, true);
+        // 2) Broken / edge case: every remaining contestant is exempt (e.g. a wild
+        //    auction round). The show MUST still execute someone, so exemptions are
+        //    overridden and the weakest overall goes home. The logic never eats itself.
+        if (pick == null) pick = weakestAmong(scores, false);
+        return pick;
+    }
+
+    /**
+     * Find the lowest scorer. When respectExempt is true, exempt players are skipped.
+     * Ties are broken deterministically by a real rule rather than map order:
+     *   (a) the most-FRAMED contestant is the group's easiest target and goes first;
+     *   (b) if still tied, a coin flip stands in for production's tiebreaker question.
+     */
+    private Player weakestAmong(Map<Player,Integer> scores, boolean respectExempt) {
+        List<Player> pool = new ArrayList<>();
+        int low = Integer.MAX_VALUE;
+        for (Map.Entry<Player,Integer> e : scores.entrySet()) {
+            if (respectExempt && e.getKey().exempt) continue;
+            int v = e.getValue();
+            if (v < low) { low = v; pool.clear(); pool.add(e.getKey()); }
+            else if (v == low) pool.add(e.getKey());
+        }
+        if (pool.isEmpty()) return null;
+        if (pool.size() == 1) return pool.get(0);
+        // (a) framed players are more vulnerable on a tie
+        int topFrame = -1;
+        for (Player pl : pool) topFrame = Math.max(topFrame, pl.frameLevel);
+        List<Player> tied = new ArrayList<>();
+        for (Player pl : pool) if (pl.frameLevel == topFrame) tied.add(pl);
+        // (b) coin flip among the remaining equals
+        return tied.get(RNG.nextInt(tied.size()));
+    }
+
+    void doExecute(Player victim, RoundFacts f, int humanScore) {
+        executedArt(victim.name);
+        if (victim.isHuman) {
+            p("  Your screen goes black. You have been EXECUTED in mission " + round + ".");
+            p("  You scored " + humanScore + "/100 -- the weakest read at the table tonight.");
+            p("  " + executionPostmortem());
+            humanEliminated = true; humanEliminatedRound = round;
+            victim.eliminated = true;
+        } else {
+            p("  " + victim.name + " had the weakest read on the Mole tonight. Gone.");
+            if (victim.isMole) p("  (...and remember, the Mole can't be executed -- so it wasn't them.)");
+            victim.eliminated = true;
+            pause();
+        }
+    }
+
+    /** A plain-language autopsy of the human's last quiz: where the points leaked. */
+    String executionPostmortem() {
+        List<String> misses = new ArrayList<>();
+        if (missIdentity) misses.add("named the wrong suspect on the identity question (the big 40)");
+        if (missGroup)    misses.add("missed which group the Mole was in");
+        if (missActive)   misses.add("misjudged whether the Mole was active or hanging back");
+        if (missHelpHurt) misses.add("misread whether the Mole helped or hurt the pot");
+        if (missEdge)     misses.add("missed whether the Mole chased an edge");
+
+        String tail = "";
+        String top = topSuspect();
+        if (top != null && !top.equals(mole.name) && notebook.getOrDefault(top, 0) > 0)
+            tail = " Your notebook was locked on " + top + " -- the wrong person.";
+
+        if (misses.isEmpty())
+            return "Your answers were solid; the field was simply sharper tonight." + tail;
+        if (misses.size() == 1)
+            return "You " + misses.get(0) + "." + tail;
+        // Join the last two with "and".
+        String head = String.join(", ", misses.subList(0, misses.size() - 1));
+        return "You " + head + ", and " + misses.get(misses.size() - 1) + "." + tail;
+    }
+
+    void clearExemptions() { for (Player pl : players) pl.exempt = false; }
+
+    /* ========================= MOLE STRATEGY STEP ========================= */
+    void moleStrategize() {
+        p();
+        p("  ---- COVER YOUR TRACKS ----  (suspicion: " + meter(mole.suspicion) + ")");
+        List<String> opts = new ArrayList<>();
+        opts.add("Lay low and act like a model teammate (-8 suspicion)");
+        opts.add("Plant a false lead against another contestant (-5 suspicion, they take heat)");
+        opts.add("Do nothing -- ride the momentum");
+        int c = choose("How do you spend the evening downtime?", opts);
+        if (c == 0) {
+            mole.suspicion = (int) clamp(mole.suspicion - 8, 0, 100);
+            p("  You help cook, you laugh at jokes, you ask others 'who do YOU think it is?'.");
+        } else if (c == 1) {
+            List<Player> targets = new ArrayList<>();
+            for (Player pl : alive()) if (!pl.isMole) targets.add(pl);
+            List<String> tn = new ArrayList<>();
+            for (Player pl : targets) tn.add(pl.name + " (" + pl.quirk + ")");
+            int t = choose("Frame whom?", tn);
+            targets.get(t).frameLevel++;
+            mole.suspicion = (int) clamp(mole.suspicion - 5, 0, 100);
+            p("  You whisper that " + targets.get(t).name + " 'seemed to sabotage on purpose'. Seeds planted.");
+        } else {
+            p("  You keep your head down and let the night pass.");
+        }
+        pause();
+    }
+
+    /* ====================== SOCIAL ENGINEERING PHASE ====================== */
+    /**
+     * One conversation, slotted between the challenge and the quiz -- the talking
+     * that reality TV runs on. A CONTESTANT pulls someone aside to fish for a read
+     * (but one of them lies for a living, so the intel may be poison). The MOLE
+     * works a single mark: frame them, befriend them into a blind spot, or just
+     * gather intel on who to target next. Everything flows through the notebook /
+     * frameLevel / moleRapport, so it ties directly into the other systems.
+     */
+    void socialPhase(RoundFacts f) {
+        List<Player> others = new ArrayList<>();
+        for (Player pl : alive()) if (!pl.isHuman) others.add(pl);
+        if (others.isEmpty()) return;
+
+        p();
+        nightArt();
+        if (humanIsMole) molerSocial(others);
+        else contestantSocial(f, others);
+        p("  ...................................................................");
+        pause();
+    }
+
+    /** Contestant pulls one player aside. Innocents give reads scaled to their
+     *  competence; the Mole feeds you misdirection. Good targeting builds a real
+     *  notebook case (which now pays off at the quiz). */
+    void contestantSocial(RoundFacts f, List<Player> others) {
+        p("  You catch one player alone by the fire. Weigh whatever they say against");
+        p("  the fact that one of them is being paid to lie to your face.");
+        List<String> names = new ArrayList<>();
+        for (Player pl : others) names.add(pl.name + "  (" + pl.quirk + ")");
+        names.add("Keep to yourself tonight (no conversation)");
+        int pick = choose("Who do you pull aside?", names);
+        if (pick == others.size()) { p("  You say nothing and just watch the room."); return; }
+        Player t = others.get(pick);
+
+        if (t.isMole) {
+            // The Mole deflects -- points you at an innocent and poisons your notebook.
+            List<Player> innocents = new ArrayList<>();
+            for (Player pl : alive()) if (!pl.isMole && !pl.isHuman) innocents.add(pl);
+            if (innocents.isEmpty()) { p("  " + t.name + " just shrugs and changes the subject."); return; }
+            Player scape = innocents.get(RNG.nextInt(innocents.size()));
+            p("  " + t.name + " leans in: \"Honestly? Keep an eye on " + scape.name + ". Too eager today.\"");
+            p("  It sounds convincing. Maybe a little too convincing.");
+            bump(scape.name, 3);
+            clueLog.add("Mission " + round + ": " + t.name + " steered me toward " + scape.name + ".");
+        } else {
+            // Paranoia: a small chance this innocent has decided that YOU are the Mole
+            // and deliberately feeds you a bad lead to protect themselves. The poison
+            // can even fuel a hard-locked wrong read -> a real notebook penalty later.
+            if (RNG.nextDouble() < 0.13) {
+                List<Player> redHerrings = new ArrayList<>();
+                for (Player pl : alive())
+                    if (!pl.isHuman && !pl.isMole && pl != t) redHerrings.add(pl);
+                if (!redHerrings.isEmpty()) {
+                    Player scape = redHerrings.get(RNG.nextInt(redHerrings.size()));
+                    p("  " + t.name + " eyes you warily and lowers their voice: \"...honestly? Part of");
+                    p("  me wonders if it's YOU.\" Then, to get you off their back: \"...try " + scape.name + ".\"");
+                    bump(scape.name, 3);
+                    clueLog.add("Mission " + round + ": " + t.name + " distrusted me and pushed " + scape.name + ".");
+                    p("  (A self-protective lie -- weigh it carefully.)");
+                    return;
+                }
+            }
+            // An innocent's honest read is only as good as their competence.
+            boolean sharp = RNG.nextDouble() < clamp(0.25 + t.competence * 0.55, 0.2, 0.9);
+            if (sharp) {
+                p("  " + t.name + " drops their voice: \"I've been watching " + mole.name + ". The money");
+                p("  always goes soft when they're near it. That's not luck.\"");
+                bump(mole.name, 4);
+                moleTrail.add("Mission " + round + " [tip]: " + t.name + " fingered " + mole.name + ".");
+                clueLog.add("Mission " + round + ": " + t.name + " pointed me at " + mole.name + ".");
+            } else {
+                List<Player> guesses = new ArrayList<>();
+                for (Player pl : alive()) if (!pl.isHuman && pl != t) guesses.add(pl);
+                Player g = guesses.get(RNG.nextInt(guesses.size()));
+                p("  " + t.name + " frowns: \"Maybe " + g.name + "? I really can't call it yet.\"");
+                bump(g.name, 1);
+                clueLog.add("Mission " + round + ": " + t.name + " half-suspected " + g.name + ".");
+            }
+        }
+        p("  (Your notebook updated. A clear, correct case is worth points at the quiz.)");
+    }
+
+    /** The (human) Mole works one contestant: frame, befriend, or probe. */
+    void molerSocial(List<Player> others) {
+        p("  You drift over to one contestant during downtime. Time to work them.");
+        List<String> names = new ArrayList<>();
+        for (Player pl : others) {
+            String tag = pl.frameLevel > 0 ? "  [already a target]"
+                       : pl.moleRapport > 0 ? "  [warming to you]" : "";
+            names.add(pl.name + "  (" + pl.quirk + ")" + tag);
+        }
+        int who = choose("Who do you work tonight?", names);
+        Player t = others.get(who);
+        int how = choose("How do you play " + t.name + "?",
+                "FRAME them -- whisper that THEY sabotaged (marks them for execution)",
+                "BEFRIEND them -- become their blind spot (they stop watching you)",
+                "PROBE them -- just read where their head is at");
+        if (how == 0) {
+            t.frameLevel++;
+            // Framing is offensive but risky: whispering campaigns sometimes rebound.
+            if (RNG.nextDouble() < 0.45) {
+                mole.suspicion = (int) clamp(mole.suspicion + 2, 0, 100);
+                p("  You plant the seed -- but pushing it this hard puts a flicker of heat on you.");
+            } else {
+                p("  You plant it cleanly: \"" + t.name + " was right at the money when it came up short...\"");
+            }
+            p("  Heads nod. " + t.name + " is now an easy name to throw at the next execution.");
+        } else if (how == 1) {
+            // Diminishing returns + escalating risk. The harder you lean on the SAME
+            // person, the more it reads as "too eager" and backfires into suspicion,
+            // so spamming befriend on the strongest hunter is no longer a free win.
+            double tooEager = clamp(0.12 + t.moleRapport * 0.22, 0.12, 0.85);
+            if (RNG.nextDouble() < tooEager) {
+                mole.suspicion = (int) clamp(mole.suspicion + 6, 0, 100);
+                p("  You push the friendship a little too hard. " + t.name + " gives you a strange");
+                p("  look and mutters to the others that you've been awfully clingy. (+6 suspicion)");
+            } else {
+                t.moleRapport++;
+                int drop = Math.max(1, 3 - t.moleRapport);   // relief shrinks as the bond saturates
+                mole.suspicion = (int) clamp(mole.suspicion - drop, 0, 100);
+                p("  You laugh at their jokes, share a 'real' worry, build the bond. " + t.name);
+                p("  treats you as an ally now -- and allies don't point fingers. (-" + drop + " suspicion)");
+            }
+        } else {
+            String read = t.competence > 0.72 ? "razor-sharp and already circling someone"
+                        : t.competence > 0.55 ? "thoughtful, but not sure of anyone yet"
+                        : "honestly a bit lost out there";
+            p("  You probe gently. " + t.name + " seems " + read + ".");
+            p("  (Useful -- now you know who to frame, and who's already harmless.)");
+        }
+    }
+
+    /* ======================= SPECTATE / SIMULATE ========================== */
+    void offerSpectate(RoundFacts f) {
+        p();
+        p("  ---------------------------------------------------------------");
+        p("  You're out -- but the game continues without you. You may:");
+        int c = choose("What now?",
+                "SPECTATE the rest mission by mission",
+                "SIMULATE straight to the result",
+                "Walk away (just reveal the Mole now)");
+        if (c == 2) { revealMole("You chose to walk. Here's the truth anyway."); printTrail(); return; }
+        boolean detailed = (c == 0);
+        // continue remaining rounds automatically
+        for (round = round + 1; round <= totalRounds; round++) {
+            if (alive().size() <= 3) break;
+            autoRound(detailed);
+            if (detailed) pause();
+        }
+        while (alive().size() > 3) autoRound(detailed); // safety: resolve to final 3
+        finale(detailed);
+    }
+
+    /** Auto-resolve a round with no human input (spectator mode). */
+    RoundFacts autoRound(boolean detailed) {
+        RoundFacts rf = new RoundFacts();
+        int s = 30000 + RNG.nextInt(30000);
+        assignGroups(rf, "team A", "team B");
+        rf.moleActive = RNG.nextBoolean();
+        boolean sab = aiMoleSabotages();
+        int earned = (int)(s * (0.6 + RNG.nextDouble()*0.3));
+        if (sab) {
+            earned = (int)(earned*0.5);
+            String desc = AUTO_SABOTAGE[(round - 1 + autoSabotageCount++) % AUTO_SABOTAGE.length];
+            moleSabotage(rf, (int)(s*0.4), 9, desc);
+            moleTrail.add("Mission " + round + ": " + mole.name + " " + desc + ".");
+        }
+        bank(earned);
+        if (detailed) {
+            p();
+            p("  [Spectating] Mission " + round + ": team banks " + money(earned) + ". Pot: " + money(pot) + ".");
+            if (sab) p("   You can see it now -- " + mole.name + " " + (rf.roleDesc==null?"sabotaged":rf.roleDesc) + ".");
+        }
+        // auto execution (skipped if a prior double execution pre-paid this one)
+        if (consumeExecutionSkip()) {
+            if (detailed) p("   No execution -- last mission's double already thinned the field.");
+        } else {
+            Map<Player,Integer> scores = new LinkedHashMap<>();
+            for (Player pl : alive()) if (!pl.isMole) scores.put(pl, aiQuizScore(pl, rf));
+            Player victim = lowestNonExempt(scores);
+            if (victim != null) {
+                victim.eliminated = true;
+                if (detailed) p("   Executed: " + victim.name + ".");
+            }
+        }
+        clearExemptions();
+        survivorsHarden();
+        return rf;
+    }
+
+    /* =============================== FINALE =============================== */
+    void finale(boolean spectating) {
+        p();
+        finaleArt();
+        p(BAR);
+        p("  THE FINALE");
+        p(BAR);
+        potArt(pot);
+        List<Player> finalists = alive();
+        p("  The final " + finalists.size() + ":");
+        for (Player pl : finalists) p("   - " + pl.name + (pl.isHuman?"  <-- you":"") + (pl.isMole && (humanIsMole||spectating)?"  (the Mole)":""));
+        p();
+        p("  The remaining contestants take the FINAL QUIZ. The best Mole-hunter");
+        p("  wins the entire pot of " + money(pot) + ".");
+        pause();
+
+        if (humanIsMole) {
+            finaleAsMole(finalists);
+        } else if (humanEliminated || spectating) {
+            finaleSpectated(finalists);
+        } else {
+            finaleAsContestant(finalists);
+        }
+    }
+
+    void finaleAsContestant(List<Player> finalists) {
+        // Human picks the Mole among the OTHER finalists.
+        List<Player> others = new ArrayList<>();
+        for (Player pl : finalists) if (!pl.isHuman) others.add(pl);
+        int guess = quizPick("FINAL QUESTION. Of the finalists, who has been the Mole all along?", others);
+        boolean right = others.get(guess) == mole;
+        // A well-built notebook pays off one last time (finale rewards diligence, never punishes).
+        int instinct = Math.max(0, notebookInstinctBonus());
+        int humanScore = (right ? 80 : 35) + RNG.nextInt(20) + instinct;
+        if (right && instinct > 0) p("  (Your notebook backed this call -- you walk in with conviction.)");
+
+        // Other contestant finalists also "guess".
+        Player bestRival = null; int bestScore = -1;
+        for (Player pl : others) {
+            if (pl.isMole) continue;
+            int sc = aiQuizScore(pl, new RoundFacts()) + (RNG.nextDouble() < (0.3+mole.suspicion/150.0) ? 25 : 0);
+            if (sc > bestScore) { bestScore = sc; bestRival = pl; }
+        }
+
+        p();
+        p("  Quizzes are scored... results sealed in envelopes...");
+        pause();
+        revealMole("And the Mole was...");
+        p();
+        if (right && humanScore >= bestScore) {
+            winnerArt(human.name + " takes " + money(pot) + "!");
+            p("  You read the Mole when it mattered most. The pot is YOURS.");
+        } else if (right) {
+            p("  You correctly named " + mole.name + " -- but " + (bestRival!=null?bestRival.name:"a rival") + " edged you out on the");
+            p("  earlier questions and took the pot. So close.");
+        } else {
+            p("  You pointed at " + others.get(guess).name + ". Wrong. The real Mole, " + mole.name + ",");
+            p("  fooled you to the very end. The pot slips away.");
+        }
+        epilogue();
+    }
+
+    void finaleAsMole(List<Player> finalists) {
+        // The two contestant finalists guess; higher score = "winner"; do they catch you?
+        List<Player> contestants = new ArrayList<>();
+        for (Player pl : finalists) if (!pl.isMole) contestants.add(pl);
+        Player winner = null; int best = -1; boolean winnerCaughtYou = false;
+        p("  The two finalists lock in their final guesses about who the Mole is...");
+        for (Player pl : contestants) {
+            int sc = aiQuizScore(pl, new RoundFacts());
+            boolean caught = RNG.nextDouble() < clamp(0.10 + mole.suspicion/130.0 + pl.competence*0.2, 0.03, 0.95);
+            if (caught) sc += 22;
+            p("   - " + pl.name + " " + (caught?"is pointing at YOU.":"is pointing at someone else."));
+            if (sc > best) { best = sc; winner = pl; winnerCaughtYou = caught; }
+        }
+        pause();
+        p();
+        p("  The winning finalist is " + (winner!=null?winner.name:"unknown") + ", who scored highest...");
+        revealMole("And YOU are unmasked as...");
+        p();
+        // Grade the Mole.
+        int potMissed = sabotageScore;
+        String hideGrade = winnerCaughtYou ? "CAUGHT" : "ESCAPED CLEAN";
+        if (!winnerCaughtYou) {
+            winnerArt("THE MOLE WINS: undetected!");
+            p("  The winner pointed the wrong way. You played the whole house.");
+        } else {
+            p("  " + (winner!=null?winner.name:"The winner") + " saw through you. Your suspicion ran too hot.");
+        }
+        p();
+        p("  ---- YOUR MOLE REPORT CARD ----");
+        p("   Money kept OUT of the pot : " + money(potMissed));
+        p("   Final pot you allowed     : " + money(pot));
+        p("   Final suspicion           : " + meter(mole.suspicion));
+        p("   Detection outcome         : " + hideGrade);
+        p("   Overall grade             : " + moleGrade(potMissed, mole.suspicion, winnerCaughtYou));
+        printTrail();
+    }
+
+    void finaleSpectated(List<Player> finalists) {
+        Player winner = null; int best = -1;
+        for (Player pl : finalists) {
+            if (pl.isMole) continue;
+            int sc = aiQuizScore(pl, new RoundFacts()) + (RNG.nextDouble() < (0.3+mole.suspicion/150.0)?25:0);
+            if (sc > best) { best = sc; winner = pl; }
+        }
+        revealMole("From the sidelines, you watch the unmasking. The Mole was...");
+        if (winner != null) winnerArt(winner.name + " wins " + money(pot) + "!");
+        p("  You were executed in mission " + (humanEliminatedRound>0?humanEliminatedRound:round) + ".");
+        // Did the player's last notebook point the right way?
+        String topSuspect = topSuspect();
+        if (topSuspect != null) {
+            if (topSuspect.equals(mole.name)) p("  For what it's worth: your notebook had " + mole.name + " at the top. You KNEW.");
+            else p("  Your notebook had " + topSuspect + " on top -- but the Mole was " + mole.name + ".");
+        }
+        epilogue();
+    }
+
+    String topSuspect() {
+        String top = null; int v = -1;
+        for (Map.Entry<String,Integer> e : notebook.entrySet()) {
+            if (e.getKey().equals(human.name)) continue;
+            if (e.getValue() > v) { v = e.getValue(); top = e.getKey(); }
+        }
+        return top;
+    }
+
+    void epilogue() { printTrail(); }
+
+    void revealMole(String lead) {
+        p();
+        p("  " + lead);
+        p();
+        p("  " + col(C_GRY,  "             . - - - - - - - - - - - - - - ."));
+        p("  " + col(C_GRY,  "           '    from the shadows, a shape    '"));
+        p("  " + col(C_GRY,  "              \\        |       |        /"));
+        p("  " + col(C_BRED, "          - - - (   ( @ )     ( @ )   ) - - -"));
+        p("  " + col(C_GRY,  "              /        \\ ___ /        \\"));
+        p("  " + col(C_GRY,  "                       (  vvv  )"));
+        p("  " + col(C_GRY,  "                  ___ / \\ \\_/ / \\ ___"));
+        p("  " + col(C_GRY,  "                 ( mm   \\     /   mm )"));
+        p("  " + col(C_GRY,  "                  \\___ /  | |  \\ ___/"));
+        p("  " + col(C_GRY,  "                       '--' '--'"));
+        p();
+        p("  " + col(C_BWHT, "        \"" + mole.name + ". I was the Mole all along.\""));
+        p();
+    }
+
+    void printTrail() {
+        p();
+        p("  ===== THE TRAIL OF CLUES (what pointed to " + mole.name + ") =====");
+        if (moleTrail.isEmpty()) p("   The Mole was almost ghostlike -- barely a trace.");
+        int shown = 0;
+        java.util.Set<String> seen = new java.util.HashSet<>();
+        for (String t : moleTrail) {
+            // Dedupe on the descriptive content (after the "Mission N:" prefix) so the
+            // same tell never shows up twice even if two paths logged it.
+            int colon = t.indexOf(':');
+            String meat = colon >= 0 ? t.substring(colon + 1).trim() : t.trim();
+            if (!seen.add(meat)) continue;
+            p("   * " + t);
+            if (++shown >= 8) break;
+        }
+        if (!humanIsMole) p("   Tell: " + mole.name + " " + mole.quirk + ".");
+        p("  ==============================================================");
+    }
+
+    String moleGrade(int kept, int susp, boolean caught) {
+        // Graded on the SHARE of money the Mole bled out of the pot (so it scales
+        // with the game instead of demanding an impossible absolute dollar amount),
+        // how hidden they stayed, and whether they survived the final guess. The
+        // flavour text is gated on the ACTUAL outcome (caught + suspicion) so the
+        // verdict can never contradict the result printed directly above it.
+        int totalMoney = kept + pot;
+        double bleedShare = totalMoney > 0 ? (double) kept / totalMoney : 0.0;
+
+        int score = 0;
+        score += (int) Math.round(bleedShare * 55);   // up to 55 for bleeding a big share
+        score += (100 - susp) * 25 / 100;             // up to 25 for staying unsuspected
+        if (!caught) score += 20;                     // 20 for surviving the final guess
+
+        if (caught) {
+            if (score >= 65) return "B  (a strong run -- but they caught you at the very end)";
+            if (score >= 45) return "C  (you did real damage before they smelled it)";
+            if (score >= 30) return "D  (sloppy -- too obvious, too soon)";
+            return "F  (unmasked, and the pot came home nearly full)";
+        } else {
+            if (score >= 85) return "A  (a masterclass -- undetected and ruthless)";
+            if (score >= 70) return "B  (a slippery, effective Mole who walked away clean)";
+            if (score >= 55) return "C  (you escaped clean, though the pot mostly survived you)";
+            if (score >= 40) return "D  (you got out unseen, but barely bled the pot)";
+            return "F  (you escaped, but the pot came home nearly full)";
+        }
+    }
+}
+
